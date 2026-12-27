@@ -46,6 +46,3 @@ make V=$MAKE_V -j$(nproc) || {
         exit 1;
     fi
 }
-
-    fi
-}
