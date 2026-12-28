@@ -77,6 +77,26 @@ else
     echo "Created symlink package/zz-packages -> ../../zz-packages"
 fi
 
+# ===== 小屏自定义：频段 / AMBR / 小区ID =====
+echo "apply zz-xgp-v3-screen custom patch (band / AMBR / cell ID)"
+SCREEN_PATCH="$(cd .. && pwd)/zz-xgp-v3-screen-custom.patch"
+if git -C ../zz-packages/xgp-v3-screen apply --reverse --check "$SCREEN_PATCH" 2>/dev/null; then
+    echo "zz-screen patch already applied"
+else
+    git -C ../zz-packages/xgp-v3-screen apply "$SCREEN_PATCH" || { echo "apply zz-screen patch failed"; exit 1; }
+    echo "zz-screen patch applied"
+fi
+
+# ===== 修复 Glass 主题页脚重复加载 luci.js（导致旧版 Lua 页面轮询不工作）=====
+echo "apply zz-glass-footer custom patch (remove duplicate luci.js)"
+GLASS_PATCH="$(cd .. && pwd)/zz-glass-footer-custom.patch"
+if git -C ../zz-packages/theme/luci-theme-glass apply --reverse --check "$GLASS_PATCH" 2>/dev/null; then
+    echo "glass-footer patch already applied"
+else
+    git -C ../zz-packages/theme/luci-theme-glass apply "$GLASS_PATCH" || { echo "apply glass-footer patch failed"; exit 1; }
+    echo "glass-footer patch applied"
+fi
+
 # echo "Fix Rust build remove CI LLVM download"
 # if [ -f "feeds/packages/lang/rust/Makefile" ]; then
 #     sed -i 's/download-ci-llvm=true/download-ci-llvm=false/g' "feeds/packages/lang/rust/Makefile"
