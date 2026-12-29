@@ -39,7 +39,7 @@ MAKE_V=${1:-0}
 echo "make immortalwrt"
 make V=$MAKE_V -j$(nproc) || {
     echo "make failed";
-    if [ "$MAKE_V" -eq 0 ]; then
+    if [ "$MAKE_V" = "0" ]; then
         echo "Retrying with make V=s -j1";
         make V=s -j1 || { echo "Retry failed"; exit 1; }
     else

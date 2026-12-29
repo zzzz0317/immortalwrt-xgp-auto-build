@@ -1,0 +1,157 @@
+--- a/files/modem_info.py
++++ b/files/modem_info.py
+@@ -3,6 +3,56 @@
+ 
+ import json
+ import subprocess
++
++def get_ambr():
++    """Query negotiated AMBR (DL/UL in Mbps) from MT5700 data context 1."""
++    try:
++        cmd = "sh -c '. /usr/share/qmodem/generic.sh; at /dev/ttyUSB1 \"AT^DSAMBR=1\"'"
++        out = subprocess.check_output(cmd, shell=True, stderr=subprocess.DEVNULL, timeout=8).decode("utf-8", "replace")
++    except Exception:
++        return "-"
++    for line in out.splitlines():
++        line = line.strip()
++        if line.startswith("^DSAMBR:"):
++            parts = [p.strip().strip('"') for p in line.split(":", 1)[1].split(",")]
++            if len(parts) >= 3:
++                try:
++                    dl = int(parts[1]); ul = int(parts[2])
++                except ValueError:
++                    continue
++                if dl <= 0 and ul <= 0:
++                    continue
++                def fmt(v):
++                    mbps = v / 1000.0
++                    return str(int(mbps)) if mbps == int(mbps) else f"{mbps:.1f}"
++                return f"{fmt(dl)}/{fmt(ul)}"
++    return "-"
++
++def get_nr_band(arfcn, scs=None):
++    """Derive NR band name from NR-ARFCN for small-screen display."""
++    try:
++        n = int(str(arfcn).strip())
++    except (TypeError, ValueError):
++        return "-"
++    if n <= 0:
++        return "-"
++    if n < 600000:
++        freq = n * 0.005
++    elif n < 2016667:
++        freq = 3000.0 + (n - 600000) * 0.015
++    else:
++        freq = 24250.08 + (n - 2016667) * 0.060
++    if 2110 <= freq <= 2170: return "n1"
++    if 1805 <= freq <= 1880: return "n3"
++    if 869 <= freq <= 894: return "n5"
++    if 925 <= freq <= 960: return "n8"
++    if 758 <= freq <= 803: return "n28"
++    if 2496 <= freq <= 2690: return "n41"
++    if 3300 <= freq <= 3800: return "n78"
++    if 3800 < freq <= 4200: return "n77"
++    if 4400 <= freq <= 5000: return "n79"
++    return "-"
++
+ 
+ def get_modem_info():
+     try:
+@@ -18,7 +68,8 @@
+     target_keys = {
+         'revision', 'temperature', 'voltage', 'connect_status',
+         'SIM Status', 'sim_status', 'ISP', 'CQI UL', 'CQI DL', 'AMBR UL', 'AMBR DL', 'network_mode',
+-        "MMC", "MCC", "MNC" # https://github.com/FUjr/QModem/pull/66
++        "MMC", "MCC", "MNC", # https://github.com/FUjr/QModem/pull/66
++        "ARFCN", "SCS", "Band", "EARFCN", "Cell ID",
+     }
+     
+     result = {}
+@@ -68,27 +119,32 @@
+         elif result["ISP"] in ["46020"]:
+             result["ISP"] = "中国铁通"
+         
+-    if result.get('CQI DL', '') == "":
+-        result['CQI DL'] = "-"
+-    if result.get('CQI UL', '') == "":
+-        result['CQI UL'] = "-"
+-    if result['CQI DL'] == "-" and result['CQI UL'] == "-":
+-        result['CQI'] = default_unknown_value_relative_to_sim_status
++    band = result.get('Band', '').strip()
++    if not band or band == '-':
++        band = get_nr_band(result.get('ARFCN', ''), result.get('SCS'))
++    if band and band != '-':
++        if band.isdigit():
++            band = f"n{band}"
++    result['CQI'] = band if band else default_unknown_value_relative_to_sim_status
++        
++    ambr_dl = str(result.get('AMBR DL', '')).strip()
++    ambr_ul = str(result.get('AMBR UL', '')).strip()
++    if ambr_dl and ambr_dl != '-' and ambr_ul and ambr_ul != '-':
++        result['AMBR'] = f"{ambr_dl}/{ambr_ul}"
+     else:
+-        result['CQI'] = f"DL {result.get('CQI DL')} UL {result.get('CQI UL')}"
+-        
+-    if result.get('AMBR DL', '') == "":
+-        result['AMBR DL'] = "-"
+-    if result.get('AMBR UL', '') == "":
+-        result['AMBR UL'] = "-"
+-    if result['AMBR DL'] == "-" and result['AMBR UL'] == "-":
+-        result['AMBR'] = default_unknown_value_relative_to_sim_status
+-    else:
+-        result['AMBR'] = f"{result.get('AMBR DL')}/{result.get('AMBR UL')}"
++        result['AMBR'] = get_ambr()
+     
+     result_txt.append(f"revision:{result.get('revision', 'unknown')}")
+     result_txt.append(f"temperature:{result.get('temperature', 'unknown')}")
+-    result_txt.append(f"voltage:{result.get('voltage', 'unknown')}")
++    cell_id = str(result.get('Cell ID', '')).strip()
++    if cell_id and cell_id != '-':
++        try:
++            cell_id = format(int(cell_id), "X")
++        except ValueError:
++            pass
++    else:
++        cell_id = default_unknown_value_relative_to_sim_status
++    result_txt.append(f"voltage:{cell_id}")
+     result_txt.append(f"connect:{result.get('connect_status', default_unknown_value_relative_to_sim_status)}")
+     result_txt.append(f"sim:{sim_status}")
+     result_txt.append(f"isp:{result.get('ISP', default_unknown_value_relative_to_sim_status)}")
+--- a/src/ui/screens/ui_ModemInfo.c
++++ b/src/ui/screens/ui_ModemInfo.c
+@@ -119,7 +119,7 @@
+     lv_obj_set_x(ui_txtModemVoltage, 25);
+     lv_obj_set_y(ui_txtModemVoltage, 0);
+     lv_obj_set_align(ui_txtModemVoltage, LV_ALIGN_CENTER);
+-    lv_label_set_text(ui_txtModemVoltage, "电压: ");
++    lv_label_set_text(ui_txtModemVoltage, "小区: ");
+     lv_obj_set_style_text_align(ui_txtModemVoltage, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN | LV_STATE_DEFAULT);
+     lv_obj_set_style_text_font(ui_txtModemVoltage, &ui_font_MiSans16, LV_PART_MAIN | LV_STATE_DEFAULT);
+ 
+@@ -129,7 +129,7 @@
+     lv_obj_set_x(ui_valModemVoltage, 95);
+     lv_obj_set_y(ui_valModemVoltage, 0);
+     lv_obj_set_align(ui_valModemVoltage, LV_ALIGN_CENTER);
+-    lv_label_set_text(ui_valModemVoltage, "0000 mV");
++    lv_label_set_text(ui_valModemVoltage, "-");
+     lv_obj_set_style_text_align(ui_valModemVoltage, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+     lv_obj_set_style_text_font(ui_valModemVoltage, &ui_font_MiSans16, LV_PART_MAIN | LV_STATE_DEFAULT);
+ 
+@@ -179,7 +179,7 @@
+     lv_obj_set_x(ui_txtModemCQI, -120);
+     lv_obj_set_y(ui_txtModemCQI, 60);
+     lv_obj_set_align(ui_txtModemCQI, LV_ALIGN_CENTER);
+-    lv_label_set_text(ui_txtModemCQI, "CQI: ");
++    lv_label_set_text(ui_txtModemCQI, "频段 ");
+     lv_obj_set_style_text_align(ui_txtModemCQI, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN | LV_STATE_DEFAULT);
+     lv_obj_set_style_text_font(ui_txtModemCQI, &ui_font_MiSans16, LV_PART_MAIN | LV_STATE_DEFAULT);
+ 
+@@ -189,7 +189,7 @@
+     lv_obj_set_x(ui_valModemCQI, -50);
+     lv_obj_set_y(ui_valModemCQI, 60);
+     lv_obj_set_align(ui_valModemCQI, LV_ALIGN_CENTER);
+-    lv_label_set_text(ui_valModemCQI, "DL 5 UL 5");
++    lv_label_set_text(ui_valModemCQI, "-");
+     lv_obj_set_style_text_align(ui_valModemCQI, LV_TEXT_ALIGN_LEFT, LV_PART_MAIN | LV_STATE_DEFAULT);
+     lv_obj_set_style_text_font(ui_valModemCQI, &ui_font_MiSans16, LV_PART_MAIN | LV_STATE_DEFAULT);
+ 
